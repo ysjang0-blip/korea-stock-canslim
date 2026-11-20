@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 import requests
@@ -49,6 +49,7 @@ class UniverseItem:
     name: str
     market: str            # 'KOSPI' / 'KOSDAQ' / 'US'
     cap: float | None      # 시가총액 (현지 통화 원값 — 원 또는 달러)
+    sector: str = ""       # 한국: 네이버 업종 (예: 반도체와반도체장비), 미국: 나스닥 섹터 (한국어로)
 
     @property
     def region(self) -> str:
@@ -105,6 +106,20 @@ def clean_us_name(name: str) -> str:
     return _SHARE_SUFFIX.sub("", name).strip()
 
 
+# 나스닥 스크리너의 섹터 이름 → 한국어. 목록에 없는 새 이름은 원문 그대로 둔다.
+US_SECTOR_KR = {
+    "Technology": "기술", "Health Care": "헬스케어", "Finance": "금융",
+    "Consumer Discretionary": "경기소비재", "Consumer Staples": "필수소비재", "Industrials": "산업재",
+    "Real Estate": "부동산", "Energy": "에너지", "Utilities": "유틸리티", "Basic Materials": "소재",
+    "Telecommunications": "통신", "Miscellaneous": "기타",
+}
+
+
+def us_sector(name: str) -> str:
+    name = (name or "").strip()
+    return US_SECTOR_KR.get(name, name)
+
+
 def parse_universe_us(payload: dict) -> list[UniverseItem]:
     """나스닥 스크리너 응답 → 보통주(ADR 포함). 'BRK/B' 같은 클래스 주식은 야후 표기 'BRK-B' 로."""
     rows = (((payload or {}).get("data") or {}).get("rows")) or []
@@ -117,7 +132,7 @@ def parse_universe_us(payload: dict) -> list[UniverseItem]:
         cap = _to_float(r.get("marketCap"))
         if not cap:
             continue
-        out.append(UniverseItem(symbol, clean_us_name(name), "US", cap))
+        out.append(UniverseItem(symbol, clean_us_name(name), "US", cap, sector=us_sector(r.get("sector"))))
     out.sort(key=lambda i: i.cap or 0, reverse=True)
     return out
 
@@ -127,6 +142,27 @@ def fetch_universe_us() -> list[UniverseItem]:
         "User-Agent": naver.HEADERS["User-Agent"], "Accept": "application/json"})
     resp.raise_for_status()
     return parse_universe_us(resp.json())
+
+
+def fetch_kr_sectors() -> dict[str, str]:
+    """종목코드 → 네이버 업종 이름. 시가총액 목록엔 업종이 없어 업종별 종목 목록을 따로 모은다
+    (약 80개 업종, 요청 120회 남짓 — 24시간 캐시). 실패하면 빈 사전 — 섹터만 비고 스크리닝은 계속된다."""
+    sectors: dict[str, str] = {}
+    try:
+        for g in naver.industries().get("groups", []):
+            page = 1
+            while True:
+                payload = naver.industry_stocks(g["no"], page, PAGE_SIZE)
+                stocks = payload.get("stocks") or []
+                for s in stocks:
+                    sectors[str(s.get("itemCode", ""))] = str(g.get("name", ""))
+                if not stocks or page * PAGE_SIZE >= (payload.get("totalCount") or 0):
+                    break
+                page += 1
+    except (naver.NaverFetchError, KeyError, TypeError) as exc:
+        print(f"[!] 업종(섹터) 목록을 받지 못했습니다 — 섹터 칸은 비워 둡니다. ({exc})")
+        return {}
+    return sectors
 
 
 def fetch_universe(markets: tuple[str, ...] = MARKETS) -> list[UniverseItem]:
@@ -142,6 +178,9 @@ def fetch_universe(markets: tuple[str, ...] = MARKETS) -> list[UniverseItem]:
                 break
             items.extend(parse_universe(payload, market))
             page += 1
+    if any(i.region == "KR" for i in items):
+        sectors = fetch_kr_sectors()
+        items = [replace(i, sector=sectors.get(i.code, "")) if i.region == "KR" else i for i in items]
     return items
 
 

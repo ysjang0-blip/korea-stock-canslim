@@ -164,6 +164,18 @@ def market_list(market: str, page: int, size: int = 100, ttl: int = 6 * 60 * 60)
     )
 
 
+def industries(ttl: int = DEFAULT_TTL) -> dict:
+    """업종(산업) 목록 — groups[i] = {no, name, totalCount, ...}. 약 80개라 한 페이지면 끝난다."""
+    return fetch_json("https://m.stock.naver.com/api/stocks/industry?page=1&pageSize=100", ttl=ttl)
+
+
+def industry_stocks(no: int, page: int, size: int = 100, ttl: int = DEFAULT_TTL) -> dict:
+    """한 업종에 속한 종목 한 페이지 (pageSize 는 100 이 상한 — 넘기면 400)."""
+    return fetch_json(
+        f"https://m.stock.naver.com/api/stocks/industry/{no}?page={page}&pageSize={size}", ttl=ttl
+    )
+
+
 def autocomplete(query: str, ttl: int = 7 * DEFAULT_TTL) -> dict:
     """종목명 자동완성 검색."""
     return fetch_json(

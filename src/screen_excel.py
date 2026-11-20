@@ -33,17 +33,17 @@ CAP_UNIT = {"KRW": ("시가총액(억원)", 1e8), "USD": ("시가총액(백만$)
 def _base_cols(r: CaResult) -> list:
     i = r.item
     scale = CAP_UNIT[i.currency][1]
-    return [i.market, i.name, i.code, round(i.cap / scale) if i.cap else None, r.latest_quarter,
+    return [i.market, i.name, i.code, i.sector, round(i.cap / scale) if i.cap else None, r.latest_quarter,
             _pct(r.eps_yoy), _pct(r.revenue_yoy), _pct(r.annual_cagr), _pct(r.roe)]
 
 
 def base_head(currency: str) -> list[str]:
-    return ["시장", "종목명", "코드", CAP_UNIT[currency][0], "최근 분기",
+    return ["시장", "종목명", "코드", "섹터", CAP_UNIT[currency][0], "최근 분기",
             "C1 분기 EPS 전년비", "C4 분기 매출 전년비", "A1 연간 EPS 성장률", "A3 ROE"]
 
 
 BASE_HEAD = base_head("KRW")
-PCT_COLS = {6, 7, 8, 9}   # 1부터 센 열 번호 (BASE_HEAD 기준)
+PCT_COLS = {7, 8, 9, 10}   # 1부터 센 열 번호 (BASE_HEAD 기준)
 
 
 def _deep_cols(d: DeepResult | None) -> list:
@@ -86,7 +86,7 @@ def _sheet(wb: Workbook, title: str, head: list[str], rows: list[list], widths: 
     return ws
 
 
-WIDTHS = {"종목명": 22, "코드": 8, "시장": 8, "시가총액(억원)": 13, "시가총액(백만$)": 13, "최근 분기": 9,
+WIDTHS = {"종목명": 22, "코드": 8, "시장": 8, "섹터": 18, "시가총액(억원)": 13, "시가총액(백만$)": 13, "최근 분기": 9,
           "2차 종합": 18, "합격·불합격·판단불가": 22, "투자의견(규칙)": 16,
           "세부 조건": 70, "모자란 조건": 16, **{L: 6 for L in LETTERS}}
 

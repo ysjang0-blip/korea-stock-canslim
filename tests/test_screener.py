@@ -64,9 +64,33 @@ class Test대상종목:
             calls.append((market, page))
             return {"stocks": pages[page]}
         monkeypatch.setattr(screener.naver, "market_list", market_list)
+        monkeypatch.setattr(screener, "fetch_kr_sectors", lambda: {"000010": "반도체와반도체장비"})
         items = screener.fetch_universe(("KOSDAQ",))
         assert [i.name for i in items] == ["가", "나"]
         assert calls == [("KOSDAQ", 1), ("KOSDAQ", 2), ("KOSDAQ", 3)]
+        assert [i.sector for i in items] == ["반도체와반도체장비", ""]   # 업종에 없으면 빈칸
+
+
+class Test한국섹터:
+    def test_업종별_종목을_모두_받아_코드로_묶는다(self, monkeypatch):
+        groups = {"groups": [{"no": 278, "name": "반도체와반도체장비", "totalCount": 3},
+                             {"no": 25, "name": "기타", "totalCount": 1}]}
+        stocks = {(278, 1): [stock("000660", "SK하이닉스"), stock("005930", "삼성전자")],
+                  (278, 2): [stock("042700", "한미반도체")],
+                  (25, 1): [stock("069500", "KODEX 200", end="etf")]}
+        monkeypatch.setattr(screener.naver, "industries", lambda: groups)
+        monkeypatch.setattr(screener.naver, "industry_stocks", lambda no, page, size=100: {
+            "stocks": stocks.get((no, page), []), "totalCount": groups["groups"][0 if no == 278 else 1]["totalCount"]})
+        monkeypatch.setattr(screener, "PAGE_SIZE", 2)
+        sectors = screener.fetch_kr_sectors()
+        assert sectors == {"000660": "반도체와반도체장비", "005930": "반도체와반도체장비",
+                           "042700": "반도체와반도체장비", "069500": "기타"}
+
+    def test_업종_조회가_실패해도_스크리닝은_계속(self, monkeypatch):
+        def boom():
+            raise screener.naver.NaverFetchError("HTTP 500")
+        monkeypatch.setattr(screener.naver, "industries", boom)
+        assert screener.fetch_kr_sectors() == {}
 
 
 class Test상태분류:
@@ -150,7 +174,7 @@ class Test실행:
 class Test엑셀:
     def test_시트와_행(self, tmp_path, fake_finance, monkeypatch):
         fake_finance()
-        items = [ITEM, UniverseItem("000660", "SK하이닉스", "KOSPI", 1.0)]
+        items = [ITEM, UniverseItem("000660", "SK하이닉스", "KOSPI", 1.0, sector="반도체와반도체장비")]
         verdicts = dict.fromkeys("CANSLIM", "합격")
         monkeypatch.setattr(screener, "deep_check", lambda item: screener.DeepResult(
             item, summary="CANSLIM 충족", tally="합격 7", qualified=item.code == "005930",
@@ -167,6 +191,13 @@ class Test엑셀:
         head = [c.value for c in passed[1]]
         c_col = head.index("C") + 1
         assert passed.cell(row=2, column=c_col).fill.fgColor.rgb.endswith("D7F2DF")  # 합격 초록
+        assert head[:4] == ["시장", "종목명", "코드", "섹터"]
+        rows = {r[1]: r for r in passed.iter_rows(min_row=2, values_only=True)}
+        assert rows["SK하이닉스"][3] == "반도체와반도체장비"
+        eps_col = head.index("C1 분기 EPS 전년비") + 1
+        assert passed.cell(row=2, column=eps_col).number_format.startswith("+#,##0.0")  # % 서식이 밀리지 않음
+        near_head = [c.value for c in wb["C·A 근접"][1]]
+        assert "섹터" in near_head
         summary = {r[0]: r[1] for r in wb["요약"].iter_rows(values_only=True)}
         assert summary["2차 CANSLIM 충족"].startswith("1개")
         assert "+17%" in summary["1차 기준 (웹앱과 같음)"]
@@ -187,8 +218,8 @@ class Test실행파일:
 
 # ------------------------------------------------------------------ 미국
 
-def us_row(symbol, name, cap="5000000000"):
-    return {"symbol": symbol, "name": name, "marketCap": cap}
+def us_row(symbol, name, cap="5000000000", sector="Technology"):
+    return {"symbol": symbol, "name": name, "marketCap": cap, "sector": sector}
 
 
 class Test미국대상:
@@ -208,6 +239,15 @@ class Test미국대상:
         assert [i.code for i in items] == ["AAPL", "BRK-B", "TSM", "U"]
         assert items[0].region == "US" and items[0].currency == "USD"
         assert items[0].ref.region == "US" and items[0].cap == 3e12
+
+    def test_섹터는_한국어로(self):
+        payload = {"data": {"rows": [
+            us_row("AAPL", "Apple Inc. Common Stock", "3000000000000"),
+            us_row("JPM", "JPMorgan Chase & Co. Common Stock", "600000000000", sector="Finance"),
+            us_row("ABC", "Abc Inc. Common Stock", "500000000000", sector="Space Mining"),
+            us_row("XYZ", "Xyz Inc. Common Stock", "400000000000", sector=""),
+        ]}}
+        assert [i.sector for i in screener.parse_universe_us(payload)] == ["기술", "금융", "Space Mining", ""]
 
     def test_시총_하한은_억달러_단위(self):
         assert screen.min_cap_base("US", None) == 20e8        # 기본 20억 달러

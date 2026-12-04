@@ -181,3 +181,36 @@ class Test미국_밸류에이션_통합:
         result = self._result(quarterly, annual)
         annual_col = next(c for c in result.columns if c.label.startswith("연간 선행"))
         assert annual_col.per.value == pytest.approx(313.33 / 8.79979, abs=0.01)
+
+
+class TestLoadAllNewsFailure:
+    """야후 뉴스 주소만 바뀌어 실패해도(2026-12 실제 발생) 재무·시세 분석은 계속돼야 한다."""
+
+    def test_뉴스_조회가_실패해도_분석은_계속되고_뉴스는_None(self, monkeypatch):
+        import yfinance as yf
+
+        from src import yahoo
+
+        class FakeTicker:
+            info = {"shortName": "Apple Inc.", "currency": "USD"}
+            quarterly_income_stmt = Q_INCOME
+            income_stmt = pd.DataFrame()
+            quarterly_balance_sheet = BALANCE
+            earnings_estimate = None
+            revenue_estimate = None
+            analyst_price_targets = None
+
+            def __init__(self, symbol):
+                pass
+
+            def history(self, **kwargs):
+                return pd.DataFrame()
+
+            @property
+            def news(self):
+                raise RuntimeError("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
+
+        monkeypatch.setattr(yf, "Ticker", FakeTicker)
+        snap, quarterly, annual, articles, price_df = yahoo.load_all("AAPL")
+        assert articles is None
+        assert snap.name == "Apple Inc."

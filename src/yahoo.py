@@ -310,8 +310,8 @@ def load_financials(symbol: str, cache_dir: Path | None = None) -> tuple[Financi
     return quarterly, annual
 
 
-def load_all(symbol: str) -> tuple[Snapshot, FinancialTable, FinancialTable, list[dict], pd.DataFrame]:
-    """미국 종목 하나의 스냅샷 + 분기 + 연간 + 뉴스 + 일봉을 한 번에."""
+def load_all(symbol: str) -> tuple[Snapshot, FinancialTable, FinancialTable, list[dict] | None, pd.DataFrame]:
+    """미국 종목 하나의 스냅샷 + 분기 + 연간 + 뉴스(실패 시 None) + 일봉을 한 번에."""
     import yfinance as yf
 
     try:
@@ -335,7 +335,10 @@ def load_all(symbol: str) -> tuple[Snapshot, FinancialTable, FinancialTable, lis
 
         # 4년 치 — 밸류에이션 밴드(최근 3개 연도 고점·저점) 계산용
         price_df = normalize_history(t.history(period="4y", auto_adjust=True))
-        articles = normalize_news(t.news)
+        try:
+            articles = normalize_news(t.news)
+        except Exception:  # 뉴스는 N(새 재료) 보조 자료 — 없으면 '확인불가'로 두고 분석은 계속한다
+            articles = None
     except YahooFetchError:
         raise
     except Exception as exc:

@@ -65,7 +65,8 @@ class Test대상종목:
             return {"stocks": pages[page]}
         monkeypatch.setattr(screener.naver, "market_list", market_list)
         monkeypatch.setattr(screener, "fetch_kr_sectors", lambda: {"000010": "반도체와반도체장비"})
-        items = screener.fetch_universe(("KOSDAQ",))
+        items, notes = screener.fetch_universe(("KOSDAQ",))
+        assert notes == []
         assert [i.name for i in items] == ["가", "나"]
         assert calls == [("KOSDAQ", 1), ("KOSDAQ", 2), ("KOSDAQ", 3)]
         assert [i.sector for i in items] == ["반도체와반도체장비", ""]   # 업종에 없으면 빈칸
@@ -209,7 +210,22 @@ class Test실행파일:
         day = dt.date(2026, 10, 9)
         first = screen.output_path(day)
         first.write_bytes(b"x")
-        assert screen.output_path(day).name == "CANSLIM_스크리닝_2026-10-09_2.xlsx"
+        assert screen.output_path(day).name == "CANSLIM_스크리닝_KR_2026-10-09_2.xlsx"
+
+    def test_한국_파일_이름에도_KR_이_붙는다(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(screen, "OUT_DIR", tmp_path)
+        assert screen.output_path(dt.date(2026, 10, 9)).name == "CANSLIM_스크리닝_KR_2026-10-09.xlsx"
+
+    def test_미국_명단을_못_받으면_한국어로_알리고_엑셀은_만들지_않는다(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(screen, "OUT_DIR", tmp_path)
+
+        def fail(**kw):
+            raise screener.UsListError("야후가 응답하지 않아 미국 종목 명단을 받지 못했습니다.")
+        monkeypatch.setattr(screener, "run", fail)
+        assert screen.main(["--market", "US", "--no-open"]) == 1
+        out = capsys.readouterr().out
+        assert "야후가 응답하지 않아" in out and "Traceback" not in out
+        assert list(tmp_path.iterdir()) == []
 
     def test_옵션(self):
         args = screen.parse_args(["--market", "KOSDAQ", "--limit", "5", "--min-cap", "1000", "--no-deep"])
@@ -218,36 +234,36 @@ class Test실행파일:
 
 # ------------------------------------------------------------------ 미국
 
-def us_row(symbol, name, cap="5000000000", sector="Technology"):
-    return {"symbol": symbol, "name": name, "marketCap": cap, "sector": sector}
+def us_quote(symbol, name, cap=5e9, kind="EQUITY"):
+    return {"symbol": symbol, "longName": name, "marketCap": cap, "quoteType": kind}
 
 
 class Test미국대상:
-    def test_보통주와_ADR만_시총순(self):
-        payload = {"data": {"rows": [
-            us_row("AAPL", "Apple Inc. Common Stock", "3000000000000"),
-            us_row("TSM", "Taiwan Semiconductor Manufacturing Company Ltd. American Depositary Shares",
-                   "900000000000"),
-            us_row("BRK/B", "Berkshire Hathaway Inc. Class B", "1000000000000"),
-            us_row("ABCDW", "Abc Corp Warrant"),
-            us_row("XYZ^A", "Xyz Corp Preferred Series A"),
-            us_row("UNIT", "Some Acquisition Units"),
-            us_row("ZERO", "Zero Cap Inc.", ""),
-            us_row("U", "Unity Software Inc. Common Stock"),
-        ]}}
-        items = screener.parse_universe_us(payload)
+    def test_보통주만_시총순(self):
+        quotes = [
+            us_quote("AAPL", "Apple Inc.", 3e12), us_quote("TSM", "Taiwan Semiconductor", 9e11),
+            us_quote("BRK-B", "Berkshire Hathaway Inc.", 1e12),
+            us_quote("JPM-PC", "JPMorgan Chase & Co."),          # 우선주
+            us_quote("ACHR-WT", "Archer Aviation Inc."),         # 워런트
+            us_quote("JPC", "Nuveen Preferred & Income Opportunities Fund"),
+            us_quote("AACIU", "Some Acquisition", None),         # 시가총액 없음
+            us_quote("SPY", "SPDR S&P 500", 6e11, kind="ETF"),
+            us_quote("U", "Unity Software Inc."),
+        ]
+        items = screener.parse_universe_us(quotes, {})
         assert [i.code for i in items] == ["AAPL", "BRK-B", "TSM", "U"]
         assert items[0].region == "US" and items[0].currency == "USD"
         assert items[0].ref.region == "US" and items[0].cap == 3e12
 
+    def test_긴_이름이_없으면_짧은_이름이나_기호를_쓴다(self):
+        quotes = [{"symbol": "AAA", "shortName": "Aaa Inc", "marketCap": 2.0, "quoteType": "EQUITY"},
+                  {"symbol": "BBB", "marketCap": 1.0, "quoteType": "EQUITY"}]
+        assert [i.name for i in screener.parse_universe_us(quotes, {})] == ["Aaa Inc", "BBB"]
+
     def test_섹터는_한국어로(self):
-        payload = {"data": {"rows": [
-            us_row("AAPL", "Apple Inc. Common Stock", "3000000000000"),
-            us_row("JPM", "JPMorgan Chase & Co. Common Stock", "600000000000", sector="Finance"),
-            us_row("ABC", "Abc Inc. Common Stock", "500000000000", sector="Space Mining"),
-            us_row("XYZ", "Xyz Inc. Common Stock", "400000000000", sector=""),
-        ]}}
-        assert [i.sector for i in screener.parse_universe_us(payload)] == ["기술", "금융", "Space Mining", ""]
+        quotes = [us_quote("AAPL", "Apple Inc.", 3e12), us_quote("JPM", "JPMorgan", 2e12), us_quote("NEW", "New", 1e12)]
+        items = screener.parse_universe_us(quotes, {"AAPL": "Technology", "JPM": "Financial Services"})
+        assert [i.sector for i in items] == ["기술", "금융", ""]
 
     def test_시총_하한은_억달러_단위(self):
         assert screen.min_cap_base("US", None) == 20e8        # 기본 20억 달러
@@ -304,10 +320,145 @@ class Test야후재무저장:
         assert q.rows == quarterly.rows and a.money_unit == annual.money_unit
 
 
-class Test미국종목명:
-    def test_꼬리말을_정리한다(self):
-        assert screener.clean_us_name("Apple Inc. Common Stock") == "Apple Inc."
-        assert screener.clean_us_name("Alphabet Inc. Class A Common Stock") == "Alphabet Inc. Class A"
-        assert screener.clean_us_name(
-            "Arm Holdings plc American Depositary Shares (each representing 1 share)") == "Arm Holdings plc (ADR)"
-        assert screener.clean_us_name("Berkshire Hathaway Inc.") == "Berkshire Hathaway Inc."
+class Test야후재무_빈값:
+    def test_매출과_EPS가_통째로_비면_오류로_보고_저장하지_않는다(self, tmp_path, monkeypatch):
+        """2026-12 야후 변경 때 기간만 있고 매출·EPS 줄이 빠진 표가 와서 전 종목이 '근접'으로 나왔다."""
+        import pandas as pd
+        import yfinance
+        from src import yahoo
+        frame = pd.DataFrame({pd.Timestamp("2026-09-30"): [1.0], pd.Timestamp("2026-06-30"): [1.0]},
+                             index=["Net Income"])
+
+        class FakeTicker:
+            quarterly_income_stmt = income_stmt = quarterly_balance_sheet = frame
+
+            def __init__(self, symbol):
+                pass
+        monkeypatch.setattr(yfinance, "Ticker", FakeTicker)
+        with pytest.raises(yahoo.YahooFetchError, match="매출"):
+            yahoo.load_financials("AAPL", cache_dir=tmp_path)
+        assert list(tmp_path.iterdir()) == []
+
+
+# ------------------------------------------------------------------ 미국 명단: 재시도 · 저장본
+
+US_QUOTES = [us_quote("AAPL", "Apple Inc.", 3e12), us_quote("NVDA", "NVIDIA Corporation", 4e12)]
+
+
+def fake_yahoo(monkeypatch, outcomes, sector_error=None):
+    """전체 명단 요청에 outcomes 를 차례로 돌려준다 — 예외면 던진다. 섹터 요청은 기술=NVDA 만."""
+    calls = []
+
+    def us_quotes(sector=None):
+        if sector:
+            if sector_error:
+                raise sector_error
+            return [US_QUOTES[1]] if sector == "Technology" else []
+        calls.append(1)
+        out = outcomes[min(len(calls), len(outcomes)) - 1]
+        if isinstance(out, Exception):
+            raise out
+        return out
+    monkeypatch.setattr(screener.yahoo, "us_quotes", us_quotes)
+    return calls
+
+
+def no_sleep(seconds):
+    pass
+
+
+@pytest.fixture
+def saved_list(tmp_path, monkeypatch):
+    """12월 5일에 한 번 성공해 저장된 명단."""
+    import os
+    cache = tmp_path / "us.json"
+    fake_yahoo(monkeypatch, [US_QUOTES])
+    screener.fetch_universe_us(cache_path=cache, sleep=no_sleep)
+    stamp = dt.datetime(2026, 12, 5, 7, 30).timestamp()
+    os.utime(cache, (stamp, stamp))
+    return cache
+
+
+class Test미국명단:
+    def test_받으면_저장해_두고_주의사항은_없다(self, tmp_path, monkeypatch):
+        fake_yahoo(monkeypatch, [US_QUOTES])
+        cache = tmp_path / "us.json"
+        items, note = screener.fetch_universe_us(cache_path=cache, sleep=no_sleep)
+        assert [(i.code, i.sector) for i in items] == [("NVDA", "기술"), ("AAPL", "")] and note == ""
+        assert cache.exists()
+
+    def test_무응답이면_다시_시도한다(self, tmp_path, monkeypatch):
+        calls = fake_yahoo(monkeypatch, [TimeoutError("t"), TimeoutError("t"), US_QUOTES])
+        items, note = screener.fetch_universe_us(cache_path=tmp_path / "us.json", sleep=no_sleep)
+        assert len(calls) == 3 and len(items) == 2 and note == ""
+
+    def test_섹터만_실패하면_섹터를_비우고_계속(self, tmp_path, monkeypatch):
+        fake_yahoo(monkeypatch, [US_QUOTES], sector_error=TimeoutError("t"))
+        items, note = screener.fetch_universe_us(cache_path=tmp_path / "us.json", sleep=no_sleep)
+        assert [i.sector for i in items] == ["", ""]
+
+    def test_끝내_실패하면_저장본을_쓰고_날짜를_알린다(self, saved_list, monkeypatch):
+        calls = fake_yahoo(monkeypatch, [ConnectionError("끊김")])
+        items, note = screener.fetch_universe_us(cache_path=saved_list, sleep=no_sleep)
+        assert len(calls) == screener.US_LIST_ATTEMPTS
+        assert [(i.code, i.name, i.cap, i.sector) for i in items] == [
+            ("NVDA", "NVIDIA Corporation", 4e12, "기술"), ("AAPL", "Apple Inc.", 3e12, "")]
+        assert "2026-12-05" in note and "야후" in note
+
+    def test_저장본도_없으면_한국어_오류(self, tmp_path, monkeypatch):
+        fake_yahoo(monkeypatch, [TimeoutError("t")])
+        with pytest.raises(screener.UsListError, match="야후"):
+            screener.fetch_universe_us(cache_path=tmp_path / "us.json", sleep=no_sleep)
+
+    def test_저장본이_깨졌으면_한국어_오류(self, tmp_path, monkeypatch):
+        cache = tmp_path / "us.json"
+        cache.write_text('[{"엉뚱": 1}]', encoding="utf-8")
+        fake_yahoo(monkeypatch, [TimeoutError("t")])
+        with pytest.raises(screener.UsListError):
+            screener.fetch_universe_us(cache_path=cache, sleep=no_sleep)
+
+    def test_빈_명단은_저장본을_덮어쓰지_않는다(self, saved_list, monkeypatch):
+        before = saved_list.read_bytes()
+        fake_yahoo(monkeypatch, [[]])
+        items, note = screener.fetch_universe_us(cache_path=saved_list, sleep=no_sleep)
+        assert len(items) == 2 and note
+        assert saved_list.read_bytes() == before
+
+    def test_주의사항은_결과와_엑셀_요약에_남는다(self, tmp_path, monkeypatch, quarterly, annual):
+        monkeypatch.setattr(screener.yahoo, "load_financials", lambda code: (quarterly, annual))
+        monkeypatch.setattr(screener, "US_INTERVAL", 0)
+        note = "야후가 응답하지 않아 2026-12-05 에 받아 둔 명단을 썼습니다."
+        monkeypatch.setattr(screener, "fetch_universe",
+                            lambda markets: ([UniverseItem("NVDA", "NVIDIA", "US", 4.2e12)], [note]))
+        result = screener.run(markets=("US",), deep=False, progress=lambda m: None)
+        assert result.notes == [note]
+        wb = load_workbook(write_excel(result, tmp_path / "us.xlsx", currency="USD"))
+        summary = {r[0]: r[1] for r in wb["요약"].iter_rows(values_only=True)}
+        assert summary["종목 명단"] == note
+
+
+class Test야후명단:
+    def fake_screen(self, monkeypatch, pages, total):
+        import yfinance
+        offsets = []
+
+        def screen_(query, size, offset, **kw):
+            offsets.append(offset)
+            return {"total": total, "quotes": pages.get(offset, [])}
+        monkeypatch.setattr(yfinance, "screen", screen_)
+        return offsets
+
+    def test_페이지를_끝까지_받는다(self, monkeypatch):
+        from src import yahoo
+        monkeypatch.setattr(yahoo, "US_PAGE_SIZE", 2)
+        pages = {0: [us_quote("A", "A"), us_quote("B", "B")], 2: [us_quote("C", "C")]}
+        offsets = self.fake_screen(monkeypatch, pages, total=3)
+        assert [q["symbol"] for q in yahoo.us_quotes()] == ["A", "B", "C"]
+        assert offsets == [0, 2]
+
+    def test_중간에_끊긴_명단은_오류로_본다(self, monkeypatch):
+        from src import yahoo
+        monkeypatch.setattr(yahoo, "US_PAGE_SIZE", 2)
+        self.fake_screen(monkeypatch, {0: [us_quote("A", "A"), us_quote("B", "B")]}, total=100)
+        with pytest.raises(ValueError):
+            yahoo.us_quotes()

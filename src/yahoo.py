@@ -263,6 +263,41 @@ def build_snapshot(
     )
 
 
+# 미국 정규 거래소만 (장외 PNK·OQX 등은 뺀다)
+US_EXCHANGES = ("NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "BTS")
+US_PAGE_SIZE = 250         # 야후가 한 번에 주는 최대 개수
+US_PAGE_INTERVAL = 0.1     # 연속 요청 사이 쉬는 시간(초)
+
+
+def us_quotes(sector: str | None = None) -> list[dict]:
+    """미국 정규 거래소 상장 전 종목 (sector 를 주면 그 섹터만) — 야후 스크리너.
+
+    시가총액 조건은 일부러 걸지 않는다. 야후의 시총 조건은 상장된 주식 종류만 세어, 주식 종류가
+    둘 이상인 회사(예: RSI)를 실제보다 작게 보고 빠뜨린다. 응답의 marketCap 은 회사 전체 기준이다.
+    """
+    import yfinance as yf
+
+    conditions = [yf.EquityQuery("eq", ["region", "us"]),
+                  yf.EquityQuery("is-in", ["exchange", *US_EXCHANGES])]
+    if sector:
+        conditions.append(yf.EquityQuery("eq", ["sector", sector]))
+    query = yf.EquityQuery("and", conditions)
+
+    quotes: list[dict] = []
+    offset = 0
+    while True:
+        page = yf.screen(query, size=US_PAGE_SIZE, offset=offset, sortField="ticker", sortAsc=True)
+        total = page.get("total") or 0
+        quotes.extend(page.get("quotes") or [])
+        offset += US_PAGE_SIZE
+        if offset >= total or not page.get("quotes"):
+            break
+        time.sleep(US_PAGE_INTERVAL)
+    if len(quotes) < total * 0.95:   # 중간에 끊긴 명단으로 조용히 분석하지 않는다
+        raise ValueError(f"야후 명단이 중간에 끊겼습니다 ({len(quotes)}/{total})")
+    return quotes
+
+
 FIN_CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "yahoo_fin"
 FIN_CACHE_TTL = 24 * 60 * 60
 
@@ -300,6 +335,11 @@ def load_financials(symbol: str, cache_dir: Path | None = None) -> tuple[Financi
         annual = normalize_annual(t.income_stmt)
     except Exception as exc:
         raise YahooFetchError(f"야후 재무 조회 실패 ({symbol}): {exc}") from exc
+
+    # 기간은 있는데 매출·EPS 가 통째로 비면 야후 형식이 바뀐 것 — 저장하면 하루 동안 '자료 없음'으로 굳는다
+    if quarterly.periods and not any(
+            v is not None for row in ("EPS", "매출액") for v in quarterly.rows.get(row, {}).values()):
+        raise YahooFetchError(f"야후 재무에 매출·EPS 값이 없습니다 ({symbol})")
 
     try:
         folder.mkdir(parents=True, exist_ok=True)

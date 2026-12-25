@@ -131,8 +131,9 @@ def write_excel(result: ScreenResult, path: Path, currency: str = "KRW") -> Path
     summary = [
         ("실행 시각", f"{started:%Y-%m-%d %H:%M} (소요 {minutes:.0f}분)"
          + (" — 중간에 중단됨, 일부 결과" if result.interrupted else "")),
-        ("대상 종목", f"{result.universe:,}개 (미국 상장 보통주·ADR — 나스닥 스크리너 목록, 우선주·워런트 제외)"
+        ("대상 종목", f"{result.universe:,}개 (미국 상장 보통주·ADR — 야후 목록, 우선주·워런트 제외)"
                      if us else f"{result.universe:,}개 (코스피·코스닥 보통주 — ETF·ETN·우선주·스팩 제외)"),
+        *([("종목 명단", " / ".join(result.notes))] if result.notes else []),
         ("1차 C·A 통과", f"{len(passed):,}개"),
         ("1차 C·A 근접", f"{len(near):,}개 (조건 1개 불합격, 또는 자료가 없어 판단불가)"),
         ("1차 탈락", f"{len(result.by_status(FAIL)):,}개"),

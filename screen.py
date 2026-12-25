@@ -7,7 +7,7 @@
   --min-cap N                 시가총액 하한 — 한국은 억원(기본 0), 미국은 억 달러(기본 20 = 20억 달러)
   --no-deep                   2차(정밀 CANSLIM)를 건너뛴다
 
-결과: screens/CANSLIM_스크리닝_YYYY-MM-DD.xlsx (미국은 CANSLIM_스크리닝_US_…) — 끝나면 자동으로 열린다.
+결과: screens/CANSLIM_스크리닝_KR_YYYY-MM-DD.xlsx (미국은 CANSLIM_스크리닝_US_…) — 끝나면 자동으로 열린다.
 첫 실행은 30~45분 걸린다. 같은 날 다시 돌리면 저장된 자료(24시간)를 써서 훨씬 빠르다.
 """
 
@@ -41,7 +41,7 @@ US_DEFAULT_MIN_CAP = 20.0   # 억 달러 (= 20억 달러)
 
 def output_path(today: dt.date | None = None, us: bool = False) -> Path:
     today = today or dt.date.today()
-    stem = f"CANSLIM_스크리닝_{'US_' if us else ''}{today:%Y-%m-%d}"
+    stem = f"CANSLIM_스크리닝_{'US' if us else 'KR'}_{today:%Y-%m-%d}"
     path = OUT_DIR / f"{stem}.xlsx"
     n = 2
     while path.exists():  # 같은 날 여러 번 돌리면 덮어쓰지 않는다 (열려 있으면 저장이 막힘)
@@ -61,8 +61,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     us = args.market == "US"
     markets = screener.MARKETS if args.market == "ALL" else (args.market,)
-    result = screener.run(markets=markets, limit=args.limit,
-                          min_cap=min_cap_base(args.market, args.min_cap), deep=not args.no_deep)
+    try:
+        result = screener.run(markets=markets, limit=args.limit,
+                              min_cap=min_cap_base(args.market, args.min_cap), deep=not args.no_deep)
+    except screener.UsListError as exc:
+        print()
+        print(f"[!] {exc}")
+        return 1
     path = write_excel(result, output_path(us=us), currency="USD" if us else "KRW")
 
     deep_ok = sum(1 for d in result.deep.values() if d.qualified or (us and d.qualified_ex_i))
